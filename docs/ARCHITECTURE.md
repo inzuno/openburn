@@ -181,11 +181,19 @@ WorkspaceController.applyNestResult (una sola entrada de undo)
   interno; `frame.ts` elige la isometría (simetrías/transposición) que lleva el
   retal al lado o esquina pedidos. Conjugar por una isometría nunca refleja una
   pieza por sí sola.
+- **Rol de capa** (`CutSettings.nestRole`, columna *Nesting* del panel de
+  capas): `part` (se organiza), `obstacle` (no se mueve; las piezas guardan la
+  separación) o `sheet` (sus contornos cerrados, regla par-impar, delimitan un
+  retal irregular; la plancha pasa a ser su caja). Se lee por forma, no por
+  objeto: en un grupo mixto solo las formas obstáculo/plancha quedan fijas, y
+  `detachFromGroup` las saca del grupo antes de moverlo. Obstáculos y retal se
+  toman de todo el lienzo aunque se anide solo la selección; las capas ocultas
+  se ignoran y el diálogo lo avisa. En el motor son celdas bloqueadas antes de
+  colocar nada (`Board.block`).
 - **Otro motor**: implementar `NestEngine` y registrarlo en `registry.ts`; el
   diálogo muestra el selector de motor en cuanto hay más de uno.
 - **V2 prevista**: `NestOptions.commonLine` / `NestResult.sharedEdges` (corte en
-  línea común) y `NestSheet.obstacles` (retales irregulares). Los motores
-  actuales los ignoran y la UI no los muestra.
+  línea común). Los motores actuales lo ignoran y la UI no lo muestra.
 
 ---
 

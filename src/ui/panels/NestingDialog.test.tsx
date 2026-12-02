@@ -3,6 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NEST_SETTINGS_KEY } from '@/nesting/settings';
 import type { NestPart, NestResult } from '@/nesting/types';
+import type { NestCollection } from '@/state/store';
 import { NestingDialog } from './NestingDialog';
 
 const PART: NestPart = {
@@ -32,6 +33,10 @@ const RESULT: NestResult = {
   elapsedMs: 10,
 };
 
+function collection(parts: NestPart[], extra: Partial<NestCollection> = {}): NestCollection {
+  return { parts, skipped: 0, obstacles: [], boundary: [], hiddenLayers: [], ...extra };
+}
+
 const mocks = vi.hoisted(() => ({
   collectNestParts: vi.fn(),
   applyNestResult: vi.fn(),
@@ -54,6 +59,7 @@ vi.mock('@/nesting/runner', () => ({ startNesting: mocks.startNesting }));
 beforeEach(() => {
   localStorage.clear();
   mocks.collectNestParts.mockReset();
+  mocks.collectNestParts.mockReturnValue(collection([]));
   mocks.applyNestResult.mockReset();
   mocks.startNesting.mockReset();
   mocks.startNesting.mockImplementation(({ onProgress }) => {
@@ -64,7 +70,7 @@ beforeEach(() => {
 
 describe('NestingDialog', () => {
   it('asks for a selection when there is nothing to nest', async () => {
-    mocks.collectNestParts.mockReturnValue({ parts: [], skipped: 0 });
+    mocks.collectNestParts.mockReturnValue(collection([]));
     render(<NestingDialog onClose={vi.fn()} />);
     await userEvent.click(screen.getByRole('button', { name: 'Start' }));
     expect(screen.getByText(/Select the parts to nest first/)).toBeInTheDocument();
@@ -73,7 +79,7 @@ describe('NestingDialog', () => {
   });
 
   it('runs the search with the dialog settings and applies the result', async () => {
-    mocks.collectNestParts.mockReturnValue({ parts: [PART], skipped: 0 });
+    mocks.collectNestParts.mockReturnValue(collection([PART]));
     const onClose = vi.fn();
     render(<NestingDialog onClose={onClose} />);
     await userEvent.click(screen.getByRole('button', { name: 'Corner' }));
@@ -107,5 +113,33 @@ describe('NestingDialog', () => {
     const stored = JSON.parse(localStorage.getItem(NEST_SETTINGS_KEY)!);
     expect(stored.freeRotation).toBe(false);
     expect(stored.allowMirror).toBe(true);
+  });
+
+  it('nests into the offcut outline around obstacles and warns about hidden layers', async () => {
+    const outline = [
+      { x: 10, y: 20 },
+      { x: 210, y: 20 },
+      { x: 210, y: 120 },
+      { x: 10, y: 120 },
+    ];
+    const obstacle = { rings: [PART.rings[0]], solids: [], lines: [] };
+    mocks.collectNestParts.mockReturnValue(
+      collection([PART], { boundary: [outline], obstacles: [obstacle], hiddenLayers: ['Scrap'] }),
+    );
+    render(<NestingDialog onClose={vi.fn()} />);
+    expect(screen.getByText(/offcut outline from a Sheet layer \(200 × 100 mm\)/)).toBeInTheDocument();
+    expect(screen.getByText(/layer “Scrap” is hidden, so nesting ignores its shapes/)).toBeInTheDocument();
+    expect(screen.getAllByRole('textbox')[0]).toBeDisabled();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+    const call = mocks.startNesting.mock.calls[0][0];
+    expect(call.sheet).toEqual({
+      x: 10,
+      y: 20,
+      width: 200,
+      height: 100,
+      boundary: [outline],
+      obstacles: [obstacle],
+    });
   });
 });

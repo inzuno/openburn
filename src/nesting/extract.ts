@@ -14,12 +14,16 @@
 import type { FabricObject, TMat2D } from 'fabric';
 import { util } from 'fabric';
 import { signedArea } from './geometry';
-import type { NestPart, Pt, Ring } from './types';
+import type { NestRole } from '@/types/document';
+import type { NestPart, NestShape, Pt, Ring } from './types';
+
+export type { NestRole };
 
 /** Max chord deviation when flattening curves, mm. */
 const FLATTEN_TOLERANCE = 0.05;
 
 interface Leaf {
+  object: FabricObject;
   layerId: string | undefined;
   closed: Ring[];
   open: Pt[][];
@@ -229,7 +233,7 @@ function collectLeaves(obj: AnyObject, inheritedLayer: string | undefined, out: 
     return;
   }
   const m = obj.calcTransformMatrix();
-  const leaf: Leaf = { layerId, closed: [], open: [], text: isText(obj) };
+  const leaf: Leaf = { object: obj, layerId, closed: [], open: [], text: isText(obj) };
   const type = (obj.type ?? '').toLowerCase();
   if (leaf.text) {
     leaf.closed.push(textRing(obj as TextLike, m));
@@ -253,11 +257,13 @@ function collectLeaves(obj: AnyObject, inheritedLayer: string | undefined, out: 
   out.push(leaf);
 }
 
-/** Build one nesting part from a top-level canvas object. */
-export function partFromObject(obj: FabricObject, id: string, options: ExtractOptions): NestPart | null {
-  const leaves: Leaf[] = [];
-  collectLeaves(obj as AnyObject, undefined, leaves);
 
+export interface LayerNestInfo {
+  role: NestRole;
+  visible: boolean;
+}
+
+function buildPart(leaves: Leaf[], id: string, options: ExtractOptions): NestPart | null {
   let cutLayer: string | undefined;
   let bestArea = 0;
   for (const leaf of leaves) {
@@ -282,6 +288,88 @@ export function partFromObject(obj: FabricObject, id: string, options: ExtractOp
   if (part.rings.length === 0 && part.solids.length === 0 && part.lines.length === 0) return null;
   part.canMirror = !(hasText && options.keepTextUnmirrored);
   return part;
+}
+
+/** Build one nesting part from a top-level canvas object. */
+export function partFromObject(obj: FabricObject, id: string, options: ExtractOptions): NestPart | null {
+  const leaves: Leaf[] = [];
+  collectLeaves(obj as AnyObject, undefined, leaves);
+  return buildPart(leaves, id, options);
+}
+
+export interface ObjectSplit {
+  /** The movable part, from the shapes on ordinary layers. */
+  part: NestPart | null;
+  /** Shapes on visible obstacle layers: fixed, parts keep clear of them. */
+  obstacle: NestShape | null;
+  /** Closed outlines on visible sheet layers: parts stay inside them. */
+  sheet: Ring[];
+  /**
+   * Shapes on obstacle/sheet layers (hidden ones included) that sit inside a
+   * group with movable shapes: they must leave the group before it moves.
+   */
+  fixedLeaves: FabricObject[];
+  /** Hidden obstacle/sheet layers this object has shapes on. */
+  hiddenLayers: string[];
+}
+
+/**
+ * Split a top-level object by the nesting role of each shape's layer. Only
+ * the shapes on obstacle/sheet layers stay in place; the rest of a group is
+ * still nested.
+ */
+export function splitObject(
+  obj: FabricObject,
+  id: string,
+  options: ExtractOptions,
+  layerInfo: (layerId: string | undefined) => LayerNestInfo,
+): ObjectSplit {
+  const leaves: Leaf[] = [];
+  collectLeaves(obj as AnyObject, undefined, leaves);
+  const movable: Leaf[] = [];
+  const obstacle: Leaf[] = [];
+  const sheet: Ring[] = [];
+  const fixed: Leaf[] = [];
+  const hidden = new Set<string>();
+  for (const leaf of leaves) {
+    const info = layerInfo(leaf.layerId);
+    if (info.role === 'part') {
+      movable.push(leaf);
+      continue;
+    }
+    fixed.push(leaf);
+    if (!info.visible) {
+      if (leaf.layerId) hidden.add(leaf.layerId);
+      continue;
+    }
+    if (info.role === 'obstacle') obstacle.push(leaf);
+    else if (!leaf.text) sheet.push(...leaf.closed);
+  }
+  const part = movable.length > 0 ? buildPart(movable, id, options) : null;
+  const obstaclePart = obstacle.length > 0 ? buildPart(obstacle, `${id}:obstacle`, options) : null;
+  return {
+    part,
+    obstacle: obstaclePart
+      ? { rings: obstaclePart.rings, solids: obstaclePart.solids, lines: obstaclePart.lines }
+      : null,
+    sheet,
+    // A lone object, or a group with nothing movable, simply stays where it is.
+    fixedLeaves: part && isGroup(obj as AnyObject) ? fixed.map((l) => l.object) : [],
+    hiddenLayers: [...hidden],
+  };
+}
+
+/**
+ * Take a shape out of its group(s) onto the canvas without moving it on screen.
+ */
+export function detachFromGroup(leaf: FabricObject, canvas: { add: (...o: FabricObject[]) => unknown }): void {
+  const parent = (leaf as FabricObject & { group?: { remove: (o: FabricObject) => unknown } }).group;
+  if (!parent) return;
+  const matrix = leaf.calcTransformMatrix();
+  parent.remove(leaf);
+  util.applyTransformToObject(leaf, matrix);
+  canvas.add(leaf);
+  leaf.setCoords();
 }
 
 /**

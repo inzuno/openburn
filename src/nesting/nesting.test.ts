@@ -277,3 +277,60 @@ describe('nesting/grid engine', () => {
   });
 });
 
+describe('nesting/grid engine with obstacles and offcuts', () => {
+  it('keeps the spacing around obstacles', async () => {
+    const obstacle = { rings: [rect(0, 0, 60, 100)], solids: [], lines: [] };
+    const parts = Array.from({ length: 4 }, (_, i) => part(`p${i}`, [rect(0, 0, 15, 15)]));
+    const sheet = { ...SHEET, obstacles: [obstacle] };
+    const result = await run(parts, { spacing: 3, leftover: { kind: 'side', side: 'right' } }, sheet);
+    expect(result.unplaced).toEqual([]);
+    for (const r of placedRings(parts, result).values()) {
+      expect(ringDistance(r[0], obstacle.rings[0])).toBeGreaterThanOrEqual(3 - 1e-6);
+    }
+  });
+
+  it('places parts inside an irregular offcut only', async () => {
+    // An L-shaped offcut: the top-right 60 × 60 quarter is missing.
+    const boundary = [
+      [
+        { x: 0, y: 0 },
+        { x: 40, y: 0 },
+        { x: 40, y: 60 },
+        { x: 100, y: 60 },
+        { x: 100, y: 100 },
+        { x: 0, y: 100 },
+      ],
+    ];
+    const parts = Array.from({ length: 6 }, (_, i) => part(`p${i}`, [rect(0, 0, 16, 16)]));
+    const sheet = { ...SHEET, boundary };
+    for (const leftover of [
+      { kind: 'side', side: 'left' },
+      { kind: 'corner', corner: 'topRight' },
+      { kind: 'center' },
+    ] as const) {
+      const result = await run(parts, { spacing: 1, margin: 2, leftover }, sheet);
+      expect(result.unplaced).toEqual([]);
+      const b = boundary[0];
+      for (const r of placedRings(parts, result).values()) {
+        for (const p of r[0]) {
+          expect(pointInRing(p, b)).toBe(true);
+          // Margin to the offcut outline.
+          const edge = Math.min(...b.map((q, i) => segDist(p, q, b[(i + 1) % b.length])));
+          expect(edge).toBeGreaterThanOrEqual(2 - 1e-6);
+        }
+      }
+    }
+  });
+
+  it('measures utilization against the offcut area', async () => {
+    const boundary = [rect(0, 0, 50, 100)];
+    const result = await run([part('a', [rect(0, 0, 10, 10)])], {}, { ...SHEET, width: 50, boundary });
+    expect(result.utilization).toBeCloseTo(100 / 5000, 6);
+  });
+
+  it('reports parts that cannot fit around the obstacles', async () => {
+    const obstacle = { rings: [rect(0, 0, 100, 90)], solids: [], lines: [] };
+    const result = await run([part('big', [rect(0, 0, 30, 30)])], { rotationStep: 0 }, { ...SHEET, obstacles: [obstacle] });
+    expect(result.unplaced).toEqual(['big']);
+  });
+});

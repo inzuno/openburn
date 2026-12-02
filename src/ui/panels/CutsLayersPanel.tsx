@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { store, useAppState } from '@/state/store';
-import type { CutMode, CutSettings, DitherMode, FillGrouping, LayerDef } from '@/types/document';
+import type { CutMode, CutSettings, DitherMode, FillGrouping, LayerDef, NestRole } from '@/types/document';
 import { Icon } from '../icons';
 import { Field, Modal, NumberField, Panel, useUnits, useWorkspace } from '../common';
 import { OptimizationDialog } from './OptimizationDialog';
@@ -66,6 +66,7 @@ export function CutsLayersPanel() {
     output: true,
     show: true,
     air: true,
+    nest: true,
   });
   const layers = state.doc.layers;
   const active = layers.find((l) => l.id === state.activeLayerId) ?? layers[0];
@@ -137,6 +138,11 @@ export function CutsLayersPanel() {
               {showColumns.output && <th style={{ width: 18 }} title="Output"><Icon name="laser" size={10} /></th>}
               {showColumns.show && <th style={{ width: 18 }} title="Show"><Icon name="eye" size={10} /></th>}
               {showColumns.air && <th style={{ width: 18 }} title="Air assist">A</th>}
+              {showColumns.nest && (
+                <th style={{ width: 18 }} title="Nesting: arrange, obstacle (stays put) or sheet outline">
+                  <Icon name="lock" size={10} />
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -264,6 +270,14 @@ export function CutsLayersPanel() {
                       >
                         A
                       </button>
+                    </td>
+                  )}
+                  {showColumns.nest && (
+                    <td>
+                      <NestRoleButton
+                        role={layer.settings.nestRole ?? 'part'}
+                        onChange={(nestRole) => store.updateCutSettings(layer.id, { nestRole })}
+                      />
                     </td>
                   )}
                 </tr>
@@ -433,8 +447,8 @@ function ContextMenu({
   onSetAll: (patch: Partial<CutSettings>) => void;
   onOnlyThis: (layerId: string, key: 'output' | 'visible') => void;
   onSortCutsLast: () => void;
-  onToggleColumn: (key: 'speed' | 'power' | 'output' | 'show' | 'air') => void;
-  showColumns: { speed: boolean; power: boolean; output: boolean; show: boolean; air: boolean };
+  onToggleColumn: (key: 'speed' | 'power' | 'output' | 'show' | 'air' | 'nest') => void;
+  showColumns: { speed: boolean; power: boolean; output: boolean; show: boolean; air: boolean; nest: boolean };
 }) {
   const ws = useWorkspace();
   const layer = menu.layerId ? layers.find((l) => l.id === menu.layerId) : undefined;
@@ -484,6 +498,7 @@ function ContextMenu({
           {item(`${showColumns.output ? '✓ ' : '   '}Output`, () => onToggleColumn('output'))}
           {item(`${showColumns.show ? '✓ ' : '   '}Show`, () => onToggleColumn('show'))}
           {item(`${showColumns.air ? '✓ ' : '   '}Air`, () => onToggleColumn('air'))}
+          {item(`${showColumns.nest ? '✓ ' : '   '}Nesting`, () => onToggleColumn('nest'))}
         </>
       ) : (
         layer && (
@@ -1057,5 +1072,31 @@ function CutSettingsDialog({
         </>
       )}
     </Modal>
+  );
+}
+
+const NEST_ROLE_NEXT: Record<NestRole, NestRole> = { part: 'obstacle', obstacle: 'sheet', sheet: 'part' };
+
+const NEST_ROLE_TITLE: Record<NestRole, string> = {
+  part: 'Nesting: shapes on this layer are arranged (click: obstacle)',
+  obstacle: 'No nesting: shapes stay put and parts keep clear of them (click: sheet outline)',
+  sheet: 'Sheet outline: closed shapes outline the offcut parts are nested into (click: arrange)',
+};
+
+/** Per-layer nesting role toggle: arrange → obstacle → sheet outline. */
+export function NestRoleButton({ role, onChange }: { role: NestRole; onChange: (role: NestRole) => void }) {
+  return (
+    <button
+      type="button"
+      className={`toggle-btn${role === 'part' ? '' : ' on'}`}
+      title={NEST_ROLE_TITLE[role]}
+      aria-label={NEST_ROLE_TITLE[role]}
+      onClick={(e) => {
+        e.stopPropagation();
+        onChange(NEST_ROLE_NEXT[role]);
+      }}
+    >
+      <Icon name={role === 'part' ? 'unlock' : role === 'obstacle' ? 'lock' : 'frame'} size={11} />
+    </button>
   );
 }

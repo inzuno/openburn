@@ -26,6 +26,7 @@ import {
   type IntervalTestOptions,
   type KerfTestOptions,
   type MaterialTestOptions,
+  type NestCollection,
   type TextAlign,
   type ToolId,
   type WorkspaceApi,
@@ -45,9 +46,9 @@ import { requestDiscardConfirmation } from '@/state/discardGuard';
 import { booleanObjects, isConvertible, objectToPathData } from '@/geometry/paperOps';
 import { offsetPathData } from '@/geometry/offset';
 import { objectContours } from '@/gcode/geometry';
-import { applySceneTransform, partFromObject, type ExtractOptions } from '@/nesting/extract';
+import { applySceneTransform, detachFromGroup, splitObject, type ExtractOptions } from '@/nesting/extract';
 import { placementMatrix } from '@/nesting/geometry';
-import type { NestPart, NestResult } from '@/nesting/types';
+import type { NestPart, NestResult, NestShape, Ring } from '@/nesting/types';
 import { parseDxf } from '@/core/dxf';
 import { prepareSvgForImport, applySvgPhysicalSize } from '@/io/svg';
 import { findImageLayer } from './layers';
@@ -2348,28 +2349,48 @@ export class WorkspaceController implements WorkspaceApi {
 
   /** Objects behind the parts handed to the nesting dialog, by part id. */
   private nestObjects = new Map<string, FabricObject>();
+  /** Shapes to take out of each part's group before it moves (fixed layers). */
+  private nestFixedLeaves = new Map<string, FabricObject[]>();
 
-  collectNestParts(
-    selectionOnly: boolean,
-    options: ExtractOptions,
-  ): { parts: NestPart[]; skipped: number } {
-    const source = selectionOnly
-      ? this.canvas.getActiveObjects()
-      : this.canvas.getObjects().filter((o) => !this.isNodeHandle(o) && !o.excludeFromExport);
+  collectNestParts(selectionOnly: boolean, options: ExtractOptions): NestCollection {
+    const layers = store.getState().doc.layers;
+    const byId = new Map(layers.map((l) => [l.id, l]));
+    const layerInfo = (id: string | undefined) => {
+      const l = id ? byId.get(id) : undefined;
+      return { role: l?.settings.nestRole ?? 'part', visible: l?.settings.visible ?? true };
+    };
+    const all = this.canvas.getObjects().filter((o) => !this.isNodeHandle(o) && !o.excludeFromExport);
+    const inScope = new Set(selectionOnly ? this.canvas.getActiveObjects() : all);
     this.nestObjects = new Map();
+    this.nestFixedLeaves = new Map();
     const parts: NestPart[] = [];
+    const obstacles: NestShape[] = [];
+    const boundary: Ring[] = [];
+    const hidden = new Set<string>();
     let skipped = 0;
-    source.forEach((obj, i) => {
+    all.forEach((obj, i) => {
       const id = `part-${i}`;
-      const part = partFromObject(obj, id, options);
-      if (!part) {
-        skipped += 1;
+      const split = splitObject(obj, id, options, layerInfo);
+      // Fixed shapes count everywhere on the bed, selected or not.
+      if (split.obstacle) obstacles.push(split.obstacle);
+      boundary.push(...split.sheet);
+      split.hiddenLayers.forEach((l) => hidden.add(l));
+      if (!inScope.has(obj)) return;
+      if (!split.part) {
+        if (split.obstacle === null && split.sheet.length === 0 && split.hiddenLayers.length === 0) skipped += 1;
         return;
       }
       this.nestObjects.set(id, obj);
-      parts.push(part);
+      if (split.fixedLeaves.length > 0) this.nestFixedLeaves.set(id, split.fixedLeaves);
+      parts.push(split.part);
     });
-    return { parts, skipped };
+    return {
+      parts,
+      skipped,
+      obstacles,
+      boundary,
+      hiddenLayers: [...hidden].map((id) => byId.get(id)?.name ?? id),
+    };
   }
 
   /**
@@ -2379,9 +2400,14 @@ export class WorkspaceController implements WorkspaceApi {
   applyNestResult(result: NestResult, sheet: { x: number; y: number; width: number }): void {
     const moved: FabricObject[] = [];
     this.canvas.discardActiveObject();
+    const detach = (id: string) => {
+      for (const leaf of this.nestFixedLeaves.get(id) ?? []) detachFromGroup(leaf, this.canvas);
+      this.nestFixedLeaves.delete(id);
+    };
     for (const placement of result.placements) {
       const obj = this.nestObjects.get(placement.partId);
       if (!obj) continue;
+      detach(placement.partId);
       applySceneTransform(obj, placementMatrix(placement));
       moved.push(obj);
     }
@@ -2389,6 +2415,7 @@ export class WorkspaceController implements WorkspaceApi {
     for (const id of result.unplaced) {
       const obj = this.nestObjects.get(id);
       if (!obj) continue;
+      detach(id);
       const r = obj.getBoundingRect();
       obj.set({
         left: (obj.left ?? 0) + sheet.x + sheet.width + 10 - r.left,

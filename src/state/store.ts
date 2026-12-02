@@ -12,7 +12,7 @@ import { DEFAULT_DEVICE, DEFAULT_OPTIMIZATION, type DeviceConfig, type JobPlan, 
 import { isBedOrigin } from '@/gcode/origin';
 import type { TraceOptions } from '@/image/trace';
 import type { ExtractOptions } from '@/nesting/extract';
-import type { NestPart, NestResult } from '@/nesting/types';
+import type { NestPart, NestResult, NestShape, Ring } from '@/nesting/types';
 import type { LiveMeasure } from '@/workspace/measure';
 import type { SnapKind } from '@/workspace/snap';
 import { DEFAULT_SNAP_SETTINGS, loadSnapSettings, saveSnapSettings, type SnapSettings } from './snapSettings';
@@ -479,11 +479,25 @@ export interface WorkspaceApi {
   applyMaskToImage(): Promise<void>;
   addTabs(tabWidth: number, spacing: number): void;
   /** Nesting: rigid parts from the selection (or every object) in scene mm. */
-  collectNestParts(selectionOnly: boolean, options: ExtractOptions): { parts: NestPart[]; skipped: number };
+  collectNestParts(selectionOnly: boolean, options: ExtractOptions): NestCollection;
   /** Nesting: move the collected objects to a result's placements (one undo step). */
   applyNestResult(result: NestResult, sheet: { x: number; y: number; width: number }): void;
   updateCursor(x: number, y: number): void;
   setStatus(text: string): void;
+}
+
+/** What the nesting dialog gets from the canvas. */
+export interface NestCollection {
+  /** Movable parts (selection or every object). */
+  parts: NestPart[];
+  /** Objects in scope without usable geometry. */
+  skipped: number;
+  /** Shapes on visible obstacle layers, anywhere on the bed. */
+  obstacles: NestShape[];
+  /** Closed outlines on visible sheet layers (the offcut), anywhere on the bed. */
+  boundary: Ring[];
+  /** Names of hidden obstacle/sheet layers, which nesting ignores. */
+  hiddenLayers: string[];
 }
 
 export type AlignMode =

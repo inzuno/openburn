@@ -53,18 +53,70 @@ export function rasterize(input: RasterInput, res: number, dilate: number): Rast
   }
   if (!Number.isFinite(minX)) return null;
 
-  // Halo: a cell is marked when its centre is within this distance of an edge.
   const halo = dilate + res * Math.SQRT1_2;
   const pad = halo + res;
   const ox = minX - pad;
   const oy = minY - pad;
   const w = Math.ceil((maxX - minX + 2 * pad) / res) + 1;
   const h = Math.ceil((maxY - minY + 2 * pad) / res) + 1;
-  const grid = new Uint8Array(w * h);
+  const grid = rasterOnGrid(input, w, h, ox, oy, res, dilate);
+  return trimToMask(grid, w, h, ox, oy, res);
+}
 
+/**
+ * Conservative raster of `input` dilated by `dilate` mm on a given grid: a
+ * cell (c, r) covers [ox + c·res, ox + (c+1)·res) × [oy + r·res, …).
+ */
+export function rasterOnGrid(
+  input: RasterInput,
+  w: number,
+  h: number,
+  ox: number,
+  oy: number,
+  res: number,
+  dilate: number,
+): Uint8Array {
+  const grid = new Uint8Array(w * h);
   fillEvenOdd(grid, w, h, ox, oy, res, input.rings);
   for (const solid of input.solids) fillEvenOdd(grid, w, h, ox, oy, res, [solid]);
+  // Halo: a cell is marked when its centre is within this distance of an edge.
+  const halo = dilate + res * Math.SQRT1_2;
+  strokeAll(grid, w, h, ox, oy, res, input, halo);
+  return grid;
+}
 
+/**
+ * Cells a part (already dilated by its own halo) must not touch to stay
+ * `inset` mm inside the region bounded by `rings` (even-odd).
+ */
+export function outsideOnGrid(
+  rings: Ring[],
+  w: number,
+  h: number,
+  ox: number,
+  oy: number,
+  res: number,
+  inset: number,
+): Uint8Array {
+  const inside = new Uint8Array(w * h);
+  fillEvenOdd(inside, w, h, ox, oy, res, rings);
+  const near = new Uint8Array(w * h);
+  strokeAll(near, w, h, ox, oy, res, { rings, solids: [], lines: [] }, Math.max(0, inset) + res * Math.SQRT1_2);
+  const out = new Uint8Array(w * h);
+  for (let i = 0; i < out.length; i += 1) out[i] = !inside[i] || near[i] ? 1 : 0;
+  return out;
+}
+
+function strokeAll(
+  grid: Uint8Array,
+  w: number,
+  h: number,
+  ox: number,
+  oy: number,
+  res: number,
+  input: RasterInput,
+  halo: number,
+): void {
   const halo2 = halo * halo;
   const strokeEdges = (poly: Pt[], closed: boolean) => {
     const n = poly.length;
@@ -77,8 +129,6 @@ export function rasterize(input: RasterInput, res: number, dilate: number): Rast
   input.rings.forEach((r) => strokeEdges(r, true));
   input.solids.forEach((r) => strokeEdges(r, true));
   input.lines.forEach((l) => strokeEdges(l, false));
-
-  return trimToMask(grid, w, h, ox, oy, res);
 }
 
 function fillEvenOdd(
@@ -271,6 +321,12 @@ export class Board {
       return x;
     }
     return -1;
+  }
+
+  /** Mark extra cells as occupied (obstacles, outside of an irregular sheet). */
+  block(cells: Uint8Array): void {
+    for (let i = 0; i < cells.length; i += 1) if (cells[i]) this.occ[i] = 1;
+    for (let y = 0; y < this.H; y += 1) this.recomputeRow(y);
   }
 
   fits(mask: Mask, x: number, y: number): boolean {

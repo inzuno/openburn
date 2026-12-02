@@ -8,7 +8,8 @@ import {
   saveNestSettings,
   type NestSettings,
 } from '@/nesting/settings';
-import type { Corner, NestPart, NestResult, NestSheet, Side } from '@/nesting/types';
+import type { Corner, NestPart, NestResult, NestShape, NestSheet, Ring, Side } from '@/nesting/types';
+import type { NestCollection } from '@/state/store';
 import { Modal, NumberField, SegControl, useUnits, useWorkspace } from '../common';
 
 const CORNER_LABEL: Record<Corner, string> = {
@@ -48,6 +49,18 @@ export function NestingDialog({ onClose }: { onClose: () => void }) {
   const [message, setMessage] = useState<string | null>(null);
   const runRef = useRef<NestRun | null>(null);
   const engines = useMemo(() => listNestEngines(), []);
+  // Fixed shapes (obstacles, offcut outline) and hidden layers, read once on
+  // open so the dialog can show them before the search starts.
+  const [context, setContext] = useState<NestCollection | null>(() =>
+    ws ? ws.collectNestParts(settings.selectionOnly, { keepTextUnmirrored: settings.keepTextUnmirrored }) : null,
+  );
+  const outline = context && context.boundary.length > 0 ? ringsBounds(context.boundary) : null;
+  const sheetRect: NestSheet = outline ?? {
+    x: settings.sheetX,
+    y: settings.sheetY,
+    width: settings.sheetWidth,
+    height: settings.sheetHeight,
+  };
 
   const update = (patch: Partial<NestSettings>) => {
     const next = { ...settings, ...patch };
@@ -61,9 +74,11 @@ export function NestingDialog({ onClose }: { onClose: () => void }) {
 
   const start = () => {
     if (!ws) return;
-    const { parts, skipped } = ws.collectNestParts(settings.selectionOnly, {
+    const collected = ws.collectNestParts(settings.selectionOnly, {
       keepTextUnmirrored: settings.keepTextUnmirrored,
     });
+    setContext(collected);
+    const { parts, skipped, obstacles, boundary } = collected;
     if (parts.length === 0) {
       setMessage(
         settings.selectionOnly
@@ -73,11 +88,16 @@ export function NestingDialog({ onClose }: { onClose: () => void }) {
       return;
     }
     setMessage(skipped > 0 ? `${skipped} object(s) without geometry were left out.` : null);
+    const bounds = boundary.length > 0 ? ringsBounds(boundary) : null;
     const sheet: NestSheet = {
-      x: settings.sheetX,
-      y: settings.sheetY,
-      width: settings.sheetWidth,
-      height: settings.sheetHeight,
+      ...(bounds ?? {
+        x: settings.sheetX,
+        y: settings.sheetY,
+        width: settings.sheetWidth,
+        height: settings.sheetHeight,
+      }),
+      boundary: boundary.length > 0 ? boundary : undefined,
+      obstacles: obstacles.length > 0 ? obstacles : undefined,
     };
     setRun({ parts, sheet, result: null, evaluations: 0, running: true });
     const handle = startNesting({
@@ -156,18 +176,24 @@ export function NestingDialog({ onClose }: { onClose: () => void }) {
       <div className="nest-layout">
         <div className="nest-settings">
           <h4 className="nest-heading">Sheet</h4>
+          {outline && (
+            <p className="hint nest-note">
+              Using the offcut outline from a Sheet layer ({Math.round(outline.width)} ×{' '}
+              {Math.round(outline.height)} mm).
+            </p>
+          )}
           <div className="field-row">
             <span className="field-label nest-label">Size</span>
-            <NumberField value={settings.sheetWidth} onChange={(v) => update({ sheetWidth: Math.max(1, v) })} units={units} />
+            <NumberField value={sheetRect.width} onChange={(v) => update({ sheetWidth: Math.max(1, v) })} units={units} disabled={!!outline} />
             <span className="hint">×</span>
-            <NumberField value={settings.sheetHeight} onChange={(v) => update({ sheetHeight: Math.max(1, v) })} units={units} />
+            <NumberField value={sheetRect.height} onChange={(v) => update({ sheetHeight: Math.max(1, v) })} units={units} disabled={!!outline} />
             <span className="hint">{units}</span>
           </div>
           <div className="field-row" title="Position of the sheet's top-left corner on the bed">
             <span className="field-label nest-label">Position</span>
-            <NumberField value={settings.sheetX} onChange={(v) => update({ sheetX: v })} units={units} />
+            <NumberField value={sheetRect.x} onChange={(v) => update({ sheetX: v })} units={units} disabled={!!outline} />
             <span className="hint">,</span>
-            <NumberField value={settings.sheetY} onChange={(v) => update({ sheetY: v })} units={units} />
+            <NumberField value={sheetRect.y} onChange={(v) => update({ sheetY: v })} units={units} disabled={!!outline} />
             <span className="hint">{units}</span>
           </div>
 
@@ -305,16 +331,14 @@ export function NestingDialog({ onClose }: { onClose: () => void }) {
         <div className="nest-preview-col">
           <NestPreview
             parts={run?.parts ?? null}
-            sheet={
-              run?.sheet ?? {
-                x: settings.sheetX,
-                y: settings.sheetY,
-                width: settings.sheetWidth,
-                height: settings.sheetHeight,
-              }
-            }
+            sheet={run?.sheet ?? { ...sheetRect, boundary: context?.boundary, obstacles: context?.obstacles }}
             result={result}
           />
+          {context?.hiddenLayers.map((name) => (
+            <p key={name} className="nest-warning nest-note">
+              Warning: layer “{name}” is hidden, so nesting ignores its shapes.
+            </p>
+          ))}
           <NestSummary run={run} message={message} />
         </div>
       </div>
@@ -397,6 +421,21 @@ function NestPreview({
     });
   }, [result, outlines, sheet.x, sheet.y]);
 
+  const fixedPath = (rings: Ring[]) =>
+    rings
+      .map(
+        (r) =>
+          'M' +
+          simplify(r, 0.2)
+            .map((p) => `${(p.x - sheet.x).toFixed(2)} ${(p.y - sheet.y).toFixed(2)}`)
+            .join('L') +
+          'Z',
+      )
+      .join('');
+  const boundaryD = sheet.boundary && sheet.boundary.length > 0 ? fixedPath(sheet.boundary) : null;
+  const obstacleD = (sheet.obstacles ?? [])
+    .map((o: NestShape) => fixedPath([...o.rings, ...o.solids]) + fixedLines(o.lines, sheet))
+    .join('');
   const pad = Math.max(sheet.width, sheet.height) * 0.02;
   return (
     <svg
@@ -405,7 +444,12 @@ function NestPreview({
       role="img"
       aria-label="Nesting preview"
     >
-      <rect className="nest-sheet" x={0} y={0} width={sheet.width} height={sheet.height} />
+      {boundaryD ? (
+        <path className="nest-sheet" d={boundaryD} fillRule="evenodd" />
+      ) : (
+        <rect className="nest-sheet" x={0} y={0} width={sheet.width} height={sheet.height} />
+      )}
+      {obstacleD && <path className="nest-obstacle" d={obstacleD} fillRule="evenodd" />}
       {result?.leftover && (
         <rect
           className="nest-offcut"
@@ -420,4 +464,27 @@ function NestPreview({
       ))}
     </svg>
   );
+}
+
+function fixedLines(lines: Ring[], sheet: NestSheet): string {
+  return lines
+    .map((l) => 'M' + l.map((p) => `${(p.x - sheet.x).toFixed(2)} ${(p.y - sheet.y).toFixed(2)}`).join('L'))
+    .join('');
+}
+
+/** Axis-aligned bounds of a set of rings, as a sheet rectangle. */
+function ringsBounds(rings: Ring[]): NestSheet {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const r of rings) {
+    for (const p of r) {
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x);
+      maxY = Math.max(maxY, p.y);
+    }
+  }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
 }

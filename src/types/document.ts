@@ -62,6 +62,11 @@ export interface CutSettings {
   /** Show this layer in the editor */
   visible: boolean;
   airAssist: boolean;
+  /**
+   * Nesting: `part` shapes are arranged, `obstacle` shapes stay put and parts
+   * keep clear of them, `sheet` closed shapes outline the offcut to nest into.
+   */
+  nestRole: NestRole;
 
   // ---- Fill / Image common ------------------------------------------------
   /** Fill in both directions (serpentine); off = engrave one way only */
@@ -219,6 +224,9 @@ export interface OpenBurnDocument {
   meta: DocumentMeta;
 }
 
+/** What a layer means for nesting. */
+export type NestRole = 'part' | 'obstacle' | 'sheet';
+
 export const DEFAULT_CUT_SETTINGS: CutSettings = {
   mode: 'line',
   speed: 20,
@@ -236,6 +244,7 @@ export const DEFAULT_CUT_SETTINGS: CutSettings = {
   output: true,
   visible: true,
   airAssist: false,
+  nestRole: 'part',
 
   bidirectional: true,
   fillGrouping: 'all',

@@ -18,7 +18,7 @@ export interface Pt {
 export type Ring = Pt[];
 
 /**
- * One rigid piece to place. All sub-shapes move together.
+ * Geometry of a part or an obstacle. All sub-shapes move together.
  *
  * - `rings` is the cut silhouette, filled with the even-odd rule, so inner
  *   rings are through holes other parts may be nested into.
@@ -27,11 +27,15 @@ export type Ring = Pt[];
  * - `lines` are open polylines (scores, engraved strokes) that must stay clear
  *   of other parts but enclose nothing.
  */
-export interface NestPart {
-  id: string;
+export interface NestShape {
   rings: Ring[];
   solids: Ring[];
   lines: Pt[][];
+}
+
+/** One rigid piece to place. */
+export interface NestPart extends NestShape {
+  id: string;
   /** False when the part must never be mirrored (it holds readable text…). */
   canMirror: boolean;
   /** Copies to place. The placement ids are `${id}#${copyIndex}` beyond 1. */
@@ -44,8 +48,13 @@ export interface NestSheet {
   y: number;
   width: number;
   height: number;
-  /** Reserved for scrap nesting (V2): zones already used on the board. */
-  obstacles?: Ring[];
+  /**
+   * Irregular sheet (an offcut): parts must stay inside these rings (even-odd)
+   * as well as inside the rectangle above, which should be their bounds.
+   */
+  boundary?: Ring[];
+  /** Fixed shapes on the sheet that parts must keep `spacing` away from. */
+  obstacles?: NestShape[];
 }
 
 export type Corner = 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight';

@@ -23,7 +23,7 @@ import {
   transformRing,
   type Affine,
 } from '../geometry';
-import { Board, rasterize, type RasterPart } from '../raster';
+import { Board, outsideOnGrid, rasterOnGrid, rasterize, type RasterPart } from '../raster';
 import { createRng, type Rng } from '../rng';
 import type {
   LeftoverMode,
@@ -126,6 +126,9 @@ export class GridSearch {
   readonly coarse: number[];
   private readonly cache = new Map<string, RasterPart | null>();
   private readonly dilate: number;
+  /** Cells blocked before any part is placed (obstacles, outside an offcut). */
+  private readonly blocked: Uint8Array | null;
+  private readonly sheetArea: number;
 
   constructor(
     input: NestPart[],
@@ -148,6 +151,12 @@ export class GridSearch {
     for (let a = 0; a < 360 - 1e-9; a += step) this.angles.push(a);
     const k = Math.max(1, Math.round(this.angles.length / GREEDY_ANGLES));
     this.coarse = this.angles.map((_, i) => i).filter((i) => i % k === 0);
+
+    this.blocked = this.blockedCells();
+    this.sheetArea =
+      sheet.boundary && sheet.boundary.length > 0
+        ? evenOddArea(sheet.boundary)
+        : sheet.width * sheet.height;
 
     this.parts = [];
     const tolerance = this.res / 4;
@@ -180,6 +189,40 @@ export class GridSearch {
         });
       }
     }
+  }
+
+  /** Obstacles and the outside of an irregular sheet, on the board grid. */
+  private blockedCells(): Uint8Array | null {
+    const { sheet } = this;
+    const hasBoundary = !!sheet.boundary && sheet.boundary.length > 0;
+    const obstacles = sheet.obstacles ?? [];
+    if ((!hasBoundary && obstacles.length === 0) || this.W === 0 || this.H === 0) return null;
+    const m = this.frame.toInternal;
+    const cells = new Uint8Array(this.W * this.H);
+    const add = (grid: Uint8Array) => {
+      for (let i = 0; i < cells.length; i += 1) if (grid[i]) cells[i] = 1;
+    };
+    if (hasBoundary) {
+      const rings = sheet.boundary!.map((r) => transformRing(r, m));
+      // Parts are already dilated by half the spacing: keep the rest of the margin.
+      add(outsideOnGrid(rings, this.W, this.H, this.gx, this.gy, this.res, this.options.margin - this.dilate));
+    }
+    for (const o of obstacles) {
+      const shape = {
+        rings: o.rings.map((r) => transformRing(r, m)),
+        solids: o.solids.map((r) => transformRing(r, m)),
+        lines: o.lines.map((l) => transformRing(l, m)),
+      };
+      add(rasterOnGrid(shape, this.W, this.H, this.gx, this.gy, this.res, this.dilate));
+    }
+    return cells;
+  }
+
+  /** A board with only the blocked cells occupied. */
+  emptyBoard(): Board {
+    const board = new Board(this.W, this.H);
+    if (this.blocked) board.block(this.blocked);
+    return board;
   }
 
   orientationsFor(part: number, angleIndices: number[]): Orientation[] {
@@ -292,7 +335,7 @@ export class GridSearch {
       state = cloneState(resume.state);
       for (const c of base!.checkpoints) if (c.index <= start) checkpoints.push(c);
     } else {
-      board = new Board(this.W, this.H);
+      board = this.emptyBoard();
       state = {
         cluster: { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity },
         placed: [],
@@ -391,8 +434,17 @@ export class GridSearch {
         maxX = Math.max(maxX, p.x + m.w);
         maxY = Math.max(maxY, p.y + m.h);
       }
-      shiftX = ((this.W - (maxX - minX)) / 2 - minX) * this.res;
-      shiftY = ((this.H - (maxY - minY)) / 2 - minY) * this.res;
+      const dx = (this.W - (maxX - minX)) / 2 - minX;
+      const dy = (this.H - (maxY - minY)) / 2 - minY;
+      if (!this.blocked) {
+        shiftX = dx * this.res;
+        shiftY = dy * this.res;
+      } else {
+        // With obstacles the layout may only move to a spot where it still fits.
+        const shift = this.validShift(ev, Math.round(dx), Math.round(dy));
+        shiftX = shift.x * this.res;
+        shiftY = shift.y * this.res;
+      }
     }
 
     const placements: Placement[] = ev.placed.map((p) => {
@@ -407,7 +459,7 @@ export class GridSearch {
     });
 
     const placedArea = ev.placed.reduce((s, p) => s + this.parts[p.part].area, 0);
-    const sheetArea = this.sheet.width * this.sheet.height;
+    const sheetArea = this.sheetArea;
     let leftover: NestResult['leftover'] = null;
     if (this.options.leftover.kind !== 'center' && this.W > 0 && this.H > 0) {
       const r = ev.board.largestEmptyRect();
@@ -435,6 +487,30 @@ export class GridSearch {
       evaluations,
       elapsedMs,
     };
+  }
+
+  /**
+   * The largest fraction of (dx, dy) cells the whole layout can be moved by
+   * without touching an obstacle or leaving an irregular sheet.
+   */
+  private validShift(ev: Evaluated, dx: number, dy: number): { x: number; y: number } {
+    for (const f of [1, 0.75, 0.5, 0.25]) {
+      const sx = Math.round(dx * f);
+      const sy = Math.round(dy * f);
+      if (sx === 0 && sy === 0) break;
+      const board = this.emptyBoard();
+      let ok = true;
+      for (const p of ev.placed) {
+        const mask = this.raster(p.part, p.o)!.mask;
+        if (!board.fits(mask, p.x + sx, p.y + sy)) {
+          ok = false;
+          break;
+        }
+        board.place(mask, p.x + sx, p.y + sy);
+      }
+      if (ok) return { x: sx, y: sy };
+    }
+    return { x: 0, y: 0 };
   }
 
   initialOrder(variant: number, rng: Rng): number[] {

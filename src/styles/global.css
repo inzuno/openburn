@@ -1500,3 +1500,16 @@ input[type='color'].layer-swatch::-webkit-color-swatch {
 .nest-settings .seg-control button {
   padding: 0 8px;
 }
+
+.nest-obstacle {
+  fill: var(--text-faint);
+  fill-opacity: 0.45;
+  stroke: var(--text-dim);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.nest-note {
+  margin: 0 0 6px;
+  font-size: 11px;
+}

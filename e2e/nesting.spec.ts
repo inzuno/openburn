@@ -23,7 +23,10 @@ interface Box {
 }
 
 type Ws = {
-  snapshotDocument: () => { canvas: { objects: unknown[] }; layers: { id: string }[] };
+  snapshotDocument: () => {
+    canvas: { objects: unknown[] };
+    layers: { id: string; name: string; color: string; settings: Record<string, unknown> }[];
+  };
   applyRecoveredDocument: (doc: unknown, path: string | null) => Promise<boolean>;
   selectAll: () => void;
   undo: () => void;
@@ -135,4 +138,86 @@ test('Arrange → Nesting packs the parts on the sheet in workers and undoes in 
   await expect.poll(async () => (await boxes()).map((b) => Math.round(b.left))).toEqual(
     before.map((b) => Math.round(b.left)),
   );
+});
+
+test('shapes on a no-nesting layer stay put and parts keep clear of them', async () => {
+  await page.evaluate(async () => {
+    localStorage.setItem(
+      'openburn.nesting',
+      JSON.stringify({ sheetWidth: 100, sheetHeight: 100, spacing: 2, margin: 1, timeLimit: 2, leftover: 'side', side: 'right', freeRotation: false, rotationStep: 90, selectionOnly: false }),
+    );
+    const ws = (window as unknown as { __openburn: Ws }).__openburn;
+    const doc = ws.snapshotDocument();
+    const base = doc.layers[0];
+    doc.layers = [
+      base,
+      { ...base, id: 'obstacles', name: 'Used', color: '#00aa00', settings: { ...base.settings, nestRole: 'obstacle' } },
+    ];
+    const rect = (left: number, top: number, width: number, height: number, layerId: string) => ({
+      type: 'Rect',
+      version: '6.5.1',
+      left,
+      top,
+      width,
+      height,
+      fill: null,
+      stroke: '#ff0000',
+      strokeWidth: 0,
+      layerId,
+    });
+    doc.canvas.objects = [
+      // Already used: the left 40 mm of the board.
+      rect(0, 0, 40, 100, 'obstacles'),
+      rect(200, 200, 20, 20, base.id),
+      rect(260, 200, 25, 15, base.id),
+      // A group whose obstacle shape must stay where it is.
+      {
+        type: 'Group',
+        version: '6.5.1',
+        left: 300,
+        top: 300,
+        width: 60,
+        height: 20,
+        layerId: base.id,
+        objects: [rect(-30, -10, 20, 20, base.id), rect(10, -10, 20, 20, 'obstacles')],
+      },
+    ];
+    await ws.applyRecoveredDocument(doc, null);
+  });
+  const before = await boxes();
+  expect(before).toHaveLength(4);
+
+  await page.getByRole('button', { name: 'Arrange', exact: true }).click();
+  await page.getByRole('button', { name: 'Nesting…' }).click();
+  const dialog = page.locator('.dialog');
+  await dialog.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Restart' })).toBeVisible({ timeout: 30_000 });
+  await expect(dialog.locator('.nest-summary')).toContainText('3/3 parts');
+  await dialog.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.locator('.dialog')).toHaveCount(0);
+
+  // The group's obstacle shape left the group: 5 top-level objects now.
+  // The group's obstacle shape left the group without moving: 5 objects now.
+  const after = await boxes();
+  expect(after).toHaveLength(5);
+  const same = (a: Box, b: Box) =>
+    Math.abs(a.left - b.left) < 1e-6 &&
+    Math.abs(a.top - b.top) < 1e-6 &&
+    Math.abs(a.width - b.width) < 1e-6 &&
+    Math.abs(a.height - b.height) < 1e-6;
+  const strip = before[0];
+  // Child at (10, -10) from the group's centre (330, 310), shifted like the
+  // other shapes by half the display stroke.
+  const stroke = strip.left;
+  const groupObstacle = { left: 340 + stroke, top: 300 + stroke, width: 20, height: 20 };
+  const fixed = after.filter((b) => same(b, strip) || same(b, groupObstacle));
+  expect(fixed).toHaveLength(2);
+  const moved = after.filter((b) => !fixed.includes(b));
+  for (const b of moved) {
+    // Clear of the used strip by the 2 mm spacing, and on the sheet.
+    expect(b.left).toBeGreaterThanOrEqual(strip.left + strip.width + 2 - 1e-6);
+    expect(b.left + b.width).toBeLessThanOrEqual(99 + 1e-6);
+    expect(b.top).toBeGreaterThanOrEqual(1 - 1e-6);
+    expect(b.top + b.height).toBeLessThanOrEqual(99 + 1e-6);
+  }
 });

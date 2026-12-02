@@ -305,7 +305,8 @@ falta migrar documentos ni preferencias guardadas.
 #### P4 — Producción y posicionamiento
 - [x] **Nesting / auto-arrange** de piezas (Arrange → Nesting…): plancha, separación, margen, rotación libre o por pasos, espejo, retal en centro/esquina/lado, búsqueda en Web Workers con vista previa en vivo (ver `docs/ARCHITECTURE.md` §4b)
   - [ ] **Corte en línea común** (piezas que comparten un corte recto): previsto en `NestOptions.commonLine` y `NestResult.sharedEdges`, sin UI hasta que un motor lo soporte
-  - [ ] **Nesting en retales irregulares** (`NestSheet.obstacles`) y **varias planchas / cantidades** (`NestPart.quantity` ya se expande en el motor, falta la UI y la duplicación al aplicar)
+  - [x] **Obstáculos y retales irregulares**: columna *Nesting* por capa (organizar → obstáculo → contorno de plancha). Los obstáculos no se mueven y las piezas guardan la separación; los contornos cerrados de una capa *plancha* delimitan el retal. Las capas ocultas se ignoran con un aviso en el diálogo
+  - [ ] **Varias planchas / cantidades** (`NestPart.quantity` ya se expande en el motor, falta la UI y la duplicación al aplicar)
   - [ ] Motor alternativo **"gravedad + sacudidas"**: se registra en `src/nesting/registry.ts` implementando `NestEngine`
   - [x] e2e en Electron del flujo Nesting (`e2e/nesting.spec.ts`: workers, plancha, separación y undo)
 - [ ] **Repeat marking** mejorado: array por filas/columnas fuera del diseño

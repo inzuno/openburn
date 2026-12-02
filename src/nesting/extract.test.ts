@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Group, Path, Polygon, Rect } from 'fabric';
-import { applySceneTransform, partFromObject } from './extract';
+import { applySceneTransform, detachFromGroup, partFromObject, splitObject, type NestRole } from './extract';
 import { evenOddArea, placementMatrix } from './geometry';
 import type { Pt } from './types';
 
@@ -74,5 +74,63 @@ describe('nesting/extract', () => {
     expect(ab.minY).toBeCloseTo(eb.minY, 6);
     expect(ab.maxX).toBeCloseTo(eb.maxX, 6);
     expect(ab.maxY).toBeCloseTo(eb.maxY, 6);
+  });
+
+  it('splits a group by the nesting role of each layer', () => {
+    const cut = new Path('M 0 0 L 40 0 L 40 40 L 0 40 Z', { strokeWidth: 0 });
+    const obstacle = new Rect({ left: 50, top: 0, width: 10, height: 10, strokeWidth: 0 });
+    const outline = new Rect({ left: -20, top: -20, width: 200, height: 200, strokeWidth: 0 });
+    const hiddenOutline = new Rect({ left: -30, top: -30, width: 10, height: 10, strokeWidth: 0 });
+    const layers: Record<string, { role: NestRole; visible: boolean }> = {
+      cut: { role: 'part', visible: true },
+      obs: { role: 'obstacle', visible: true },
+      sheet: { role: 'sheet', visible: true },
+      hiddenSheet: { role: 'sheet', visible: false },
+    };
+    (cut as unknown as { layerId: string }).layerId = 'cut';
+    (obstacle as unknown as { layerId: string }).layerId = 'obs';
+    (outline as unknown as { layerId: string }).layerId = 'sheet';
+    (hiddenOutline as unknown as { layerId: string }).layerId = 'hiddenSheet';
+    const group = new Group([cut, obstacle, outline, hiddenOutline]);
+    const split = splitObject(group, 'g', OPTS, (id) => layers[id ?? 'cut']);
+
+    expect(split.part!.rings).toHaveLength(1);
+    expect(bounds(split.part!.rings).maxX).toBeCloseTo(40, 6);
+    expect(split.obstacle!.rings).toHaveLength(1);
+    expect(bounds(split.obstacle!.rings).minX).toBeCloseTo(50, 6);
+    expect(split.sheet).toHaveLength(1);
+    expect(split.hiddenLayers).toEqual(['hiddenSheet']);
+    // Every fixed shape leaves the group before it moves, hidden ones included.
+    expect(split.fixedLeaves).toEqual([obstacle, outline, hiddenOutline]);
+  });
+
+  it('keeps a lone fixed object in place without detaching anything', () => {
+    const rect = new Rect({ left: 0, top: 0, width: 10, height: 10, strokeWidth: 0 });
+    const split = splitObject(rect, 'r', OPTS, () => ({ role: 'obstacle', visible: true }));
+    expect(split.part).toBeNull();
+    expect(split.obstacle).not.toBeNull();
+    expect(split.fixedLeaves).toEqual([]);
+  });
+
+  it('detaches a shape from a transformed group without moving anything', () => {
+    const a = new Rect({ left: 0, top: 0, width: 10, height: 10, strokeWidth: 0 });
+    const b = new Rect({ left: 30, top: 5, width: 8, height: 4, strokeWidth: 0 });
+    const group = new Group([a, b], { left: 100, top: 40, angle: 30, scaleX: 2, scaleY: 2 });
+    const before = { a: partFromObject(a, 'a', OPTS)!, b: partFromObject(b, 'b', OPTS)! };
+    const canvas = { add: vi.fn() };
+    detachFromGroup(b, canvas);
+    expect(canvas.add).toHaveBeenCalledWith(b);
+    expect(group.getObjects()).toEqual([a]);
+    for (const [obj, part] of [
+      [a, before.a],
+      [b, before.b],
+    ] as const) {
+      const now = bounds(partFromObject(obj, 'x', OPTS)!.rings);
+      const was = bounds(part.rings);
+      expect(now.minX).toBeCloseTo(was.minX, 6);
+      expect(now.minY).toBeCloseTo(was.minY, 6);
+      expect(now.maxX).toBeCloseTo(was.maxX, 6);
+      expect(now.maxY).toBeCloseTo(was.maxY, 6);
+    }
   });
 });
